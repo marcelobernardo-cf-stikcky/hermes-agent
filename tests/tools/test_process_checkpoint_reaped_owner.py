@@ -41,7 +41,7 @@ def test_recover_kills_only_jobs_of_auto_reaped_sessions(tmp_path, monkeypatch, 
             "task_id": "t1", "parent_session_id": "conv1", "session_key": "",
             "persist_on_release": persist, "started_at": time.time(),
         }]))
-        monkeypatch.setattr("tools.process_registry.CHECKPOINT_PATH", checkpoint)
+        monkeypatch.setattr("tools.process_registry._checkpoint_path", lambda: checkpoint)
 
         recovered = ProcessRegistry().recover_from_checkpoint()
 

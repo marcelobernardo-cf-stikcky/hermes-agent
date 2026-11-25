@@ -109,8 +109,10 @@ class TestFinalizeSessionUsesAgentSessionId:
         """Session teardown must dispose persistent execute_code kernels."""
         from tui_gateway import server
 
+        from persistence.conversation.sessions import NewSession
+
         db = _make_session_db(tmp_path)
-        db.create_session(session_id="owned-session", source="tui", model="test")
+        db.sessions.create(NewSession(session_id="owned-session", source="tui", model="test"))
         agent = types.SimpleNamespace(session_id="owned-session")
         session = _tui_session(agent=agent, session_key="owned-session")
         clear_calls = []

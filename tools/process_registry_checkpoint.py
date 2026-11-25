@@ -93,8 +93,8 @@ class ProcessCheckpointMixin:
         purpose (that keeps background work), or unknown."""
         import sqlite3
         from hermes_constants import get_hermes_home
-        from hermes_state_holders import read_only_db_uri
-        from hermes_state_keys import profile_from_session_key
+        from session_keys import profile_from_session_key
+        from sqlite_support import read_only_db_uri
         from tui_gateway.session_lifecycle import _AUTOMATIC_SESSION_END_REASONS
         sid = entry.get("parent_session_id")
         if not sid:
