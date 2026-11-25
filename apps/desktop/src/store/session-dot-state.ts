@@ -28,8 +28,9 @@ import { computed } from 'nanostores'
 import { stableArray, stableRecord } from '@/lib/stable-array'
 
 import { $backgroundRunningSessionIds } from './composer-status'
+import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
-import { $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
+import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
 import {
   $attentionSessionIds,
   $draftSessionIds,
@@ -50,18 +51,30 @@ import { $subagentsBySession, activeSubagentCount } from './subagents'
 // lineageAliases covers whichever tip of the conversation a surface holds.
 let delegatingIds: readonly string[] = []
 export const $delegatingSessionIds = computed(
-  [$subagentsBySession, $sessionStates, $sessions],
-  (bySession, states, sessions) => {
+  [$subagentsBySession, $sessionStates, $sessions, $liveWorkRoster],
+  (bySession, states, sessions, roster) => {
     const ids = new Set<string>()
+    const eventFedAt = new Map<string, number>()
 
     for (const [runtimeId, items] of Object.entries(bySession)) {
-      if (activeSubagentCount(items) === 0) {
+      if (items.length === 0) {
         continue
       }
 
-      for (const alias of lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)) {
-        ids.add(alias)
+      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)
+      const heardAt = Math.max(...items.map(item => item.updatedAt || 0))
+      noteEventFed(eventFedAt, aliases, heardAt)
+
+      if (activeSubagentCount(items) > 0 && !rosterSaysIdle(roster, 'subagents', aliases, heardAt)) {
+        for (const alias of aliases) {
+          ids.add(alias)
+        }
       }
+    }
+
+    // Rows no current event feed speaks for (off screen, every row after a reload).
+    for (const alias of rosterLiveIds(roster, 'subagents', eventFedAt, sessions)) {
+      ids.add(alias)
     }
 
     return (delegatingIds = stableArray(delegatingIds, [...ids]))
@@ -71,18 +84,18 @@ export const $delegatingSessionIds = computed(
 export type SessionDotState = 'background' | 'draft' | 'idle' | 'needs-input' | 'stalled' | 'unread' | 'working'
 
 /** The sidebar row's arc. A quiet turn is still authoritatively running, so
- *  `stalled` keeps it; so does `background` (subagents or a background process
- *  still working after the turn ended — without the arc that row read as idle).
- *  A blocking prompt drops it, because the amber dot is the louder cue and two
- *  treatments at once fight each other. */
+ *  `stalled` keeps it; so does `background`, because a turn that ended on
+ *  delegate_task(background=true) or terminal(background=true) still has work
+ *  running in the session, and a row with no arc read as finished. A blocking
+ *  prompt drops it, because the amber dot is the louder cue and two treatments
+ *  at once fight each other. The dot still tells background apart (hollow). */
 export const showsRunningArc = (state: SessionDotState): boolean =>
-  state === 'stalled' || state === 'working' || state === 'background'
+  state === 'background' || state === 'stalled' || state === 'working'
 
-/** Whether this turn is the session's own, live: brighter title, and the row's
- *  age yields to the actions menu. Wider than the turn states — a turn waiting
- *  on an answer has not ended — but not `background`: there the turn is over. */
-export const hasLiveTurn = (state: SessionDotState): boolean =>
-  state === 'stalled' || state === 'working' || state === 'needs-input'
+/** Whether the session is live: brighter title, and the row's age yields to
+ *  the actions menu. Wider than the arc — a turn waiting on an answer has not
+ *  ended. */
+export const hasLiveTurn = (state: SessionDotState): boolean => showsRunningArc(state) || state === 'needs-input'
 
 /** The buckets the sidebar's status filter and ordering work in. `stalled` and
  *  `background` fold into the state a user would name them. */
@@ -114,10 +127,25 @@ export const $sessionDotStateById = computed(
     $unreadFinishedSessionIds,
     $draftSessionIds,
     $sessions,
+    $messagingSessions,
+    $cronSessions,
     $unreadWriteGuard,
     $pausedQueueSessionIds
   ],
-  (attention, working, stalled, background, delegating, unread, draft, sessions, unreadWriteGuard, paused) => {
+  (
+    attention,
+    working,
+    stalled,
+    background,
+    delegating,
+    unread,
+    draft,
+    sessions,
+    messaging,
+    cron,
+    unreadWriteGuard,
+    paused
+  ) => {
     const next: Record<string, SessionDotState> = {}
 
     const claim = (ids: readonly string[], state: SessionDotState) => {
@@ -142,10 +170,11 @@ export const $sessionDotStateById = computed(
     // restarts. Same tier as the runtime marker — both mean "there is
     // something here you haven't opened". A list page that predates one of
     // our own writes is fenced out by the write guard: keep OUR value until a
-    // page confirms it or the guard expires.
+    // page confirms it or the guard expires. Every listed slice carries the
+    // flag: a Telegram row lives only in messaging (#126732).
     const persistedUnread: string[] = []
 
-    for (const s of sessions) {
+    for (const s of [...sessions, ...messaging, ...cron]) {
       const entry = unreadWriteGuard.get(s.id)
 
       if (entry && Date.now() - entry.at < UNREAD_WRITE_GUARD_MS) {

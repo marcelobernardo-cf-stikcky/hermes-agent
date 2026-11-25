@@ -35,7 +35,7 @@ describe('showsRunningArc', () => {
     expect(showsRunningArc('needs-input')).toBe(false)
   })
 
-  it('keeps the arc while subagents or a background process still run', () => {
+  it('keeps the arc while subagents or background processes outlive the turn', () => {
     expect(showsRunningArc('background')).toBe(true)
   })
 
@@ -50,14 +50,13 @@ describe('hasLiveTurn', () => {
     expect(hasLiveTurn('needs-input')).toBe(true)
   })
 
-  it('covers every turn state the arc covers (background is work past the turn)', () => {
-    for (const state of ['idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
+  it('covers everything the arc covers', () => {
+    for (const state of ['background', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
       expect(hasLiveTurn(state) || !showsRunningArc(state)).toBe(true)
     }
   })
 
-  it('excludes work that outlived the turn', () => {
-    expect(hasLiveTurn('background')).toBe(false)
+  it('excludes a finished session', () => {
     expect(hasLiveTurn('unread')).toBe(false)
   })
 })

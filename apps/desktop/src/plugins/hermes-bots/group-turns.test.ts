@@ -920,6 +920,7 @@ describe('clarify and approvals (#90694)', () => {
     }
 
     // Rejected member setup/submit must not publish failure cues into a new room.
+    // Each scenario needs a fresh ID: late sync callbacks can carry the previous room's tombstone.
     for (const continuation of [false, true]) {
       for (const rejectedMethod of ['session.resume', 'prompt.submit']) {
         const room = await loadRoom()
@@ -929,7 +930,7 @@ describe('clarify and approvals (#90694)', () => {
         const members = [{ name: 'research' }, { name: 'ops' }]
         room.chat.updateGroupChat('Core', current => ({
           ...current,
-          roomId: 'old-rejection-room',
+          roomId: `old-rejection-room-${continuation}-${rejectedMethod}`,
           running: true,
           log: continuation
             ? [
@@ -1007,7 +1008,7 @@ describe('clarify and approvals (#90694)', () => {
       const room = await loadRoom()
       const view = await import('./group-chat-view')
       const member = { name: 'research', title: '' }
-      room.chat.updateGroupChat('Core', current => ({ ...current, roomId: 'retired-room' }))
+      room.chat.updateGroupChat('Core', current => ({ ...current, roomId: `retired-room-${recreate}` }))
       let entered!: () => void
       let release!: () => void
 

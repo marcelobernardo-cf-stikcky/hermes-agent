@@ -76,6 +76,14 @@ def test_minimax_m2_reasoning_models_get_floor_but_non_reasoning_minimax_does_no
         assert floor(slug) is None, slug
 
 
+def test_mythos_models_get_their_fable_twins_floor():
+    """Mythos models have the same specs as their Fable twins, so they need the same floor."""
+    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor
+
+    for mythos in ("claude-mythos-5-2", "anthropic/claude-mythos-5.2", "claude-mythos-5-1"):
+        assert floor(mythos) == floor(mythos.replace("mythos", "fable")) is not None, mythos
+
+
 # ── integration: _resolved_api_call_stale_timeout_base ─────────────────────
 
 
@@ -190,4 +198,5 @@ def test_process_provider_ignores_implicit_reasoning_floor_for_stale_watchdog(mo
     agent._base_url = agent.base_url
     agent.api_mode = "chat_completions"
 
-    assert agent._compute_non_stream_stale_timeout({"messages": [{"role": "user", "content": "x"}]}) == float("inf")
+    # Upstream bounds external processes by their request timeout (ACP hang guard), never the 240s floor.
+    assert 240.0 < agent._compute_non_stream_stale_timeout({"messages": [{"role": "user", "content": "x"}]}) < float("inf")
