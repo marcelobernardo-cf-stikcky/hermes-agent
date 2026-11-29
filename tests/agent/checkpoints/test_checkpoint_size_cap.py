@@ -164,3 +164,31 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
     result = manager.restore(str(project), target)
     assert result["success"], result
     assert (project / "old.bin").stat().st_size == 1_300_000
+
+
+def test_reclaim_gc_outlives_the_per_call_git_timeout(tmp_path):
+    """A multi-GB loose store needs minutes to gc; at 3x the per-call timeout (90 s) it was killed
+    every prune, so the store never shrank."""
+    from tools.checkpoint_pruning import Pruner
+
+    timeouts = {}
+
+    def run_git(args, store, cwd, timeout=30, **kwargs):
+        timeouts[args[0]] = timeout
+        return True, "", ""
+
+    Pruner(run_git, tmp_path, str(tmp_path), 30, lambda _: 0, "refs/hermes/").reclaim()
+    assert timeouts["gc"] >= 15 * 60
+
+
+def test_a_failed_gc_leaves_the_store_recognisable(tmp_path):
+    """gc deletes the emptied refs/ tree before it can be killed; without refs/ git no longer
+    treats the store as a repository and every later checkpoint fails."""
+    from tools.checkpoint_pruning import Pruner, PruneError
+
+    def run_git(args, store, cwd, timeout=30, **kwargs):
+        return (False, "", "timed out") if args[0] == "gc" else (True, "", "")
+
+    with pytest.raises(PruneError):
+        Pruner(run_git, tmp_path, str(tmp_path), 30, lambda _: 0, "refs/hermes/").reclaim()
+    assert (tmp_path / "refs" / "heads").is_dir()
