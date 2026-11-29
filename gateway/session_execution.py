@@ -248,4 +248,7 @@ class GatewaySessionAgentMixin:
         state = runner._peek_session_state(ctx.session_key) if ctx.session_key else None
         session_override = state.conversation.reasoning_override if state is not None else None
         agent._session_reasoning_config_override = dict(session_override) if session_override is not None else None
+        # The chat's idle policy (a channel override, else the global key), read every turn: a cached
+        # agent keeps whatever its build saw, and the background idle run reads this value.
+        agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)
         return agent, found.reused
