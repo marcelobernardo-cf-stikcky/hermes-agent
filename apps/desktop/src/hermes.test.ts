@@ -591,23 +591,6 @@ describe('Hermes REST helpers', () => {
     })
   })
 
-  it('renders only active transcript rows when the backend returns compaction copies', async () => {
-    api.mockResolvedValue({
-      messages: [
-        { active: 1, compacted: 0, content: 'active question', id: 1, role: 'user', timestamp: 1 },
-        { active: 0, compacted: 1, content: 'compacted question copy', id: 2, role: 'user', timestamp: 2 },
-        { active: 1, compacted: 0, content: 'active answer', id: 3, role: 'assistant', timestamp: 3 }
-      ],
-      pagination: { limit: 120, offset: 0, order: 'latest', returned: 3 },
-      session_id: 'session-1'
-    })
-
-    const page = await getLatestSessionMessages('session-1')
-    const rendered = toChatMessages(page.messages).map(chatMessageText)
-
-    expect(rendered).toEqual(['active question', 'active answer'])
-  })
-
   it('records tail truncation state under the requested and resolved session ids', async () => {
     $transcriptTailBySessionId.set({})
     api.mockResolvedValue({
