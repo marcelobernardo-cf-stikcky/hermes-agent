@@ -981,7 +981,7 @@ def test_long_decode_continues_across_hops_and_reports_first_hop_prompt(monkeypa
 
 def test_video_url_data_part_becomes_inline_data():
     # video_analyze sends video_url parts; dropping them made Gemini answer from the prompt alone.
-    from agent.gemini_native_adapter import _extract_multimodal_parts
+    from plugins.model_providers.google.native_adapter import _extract_multimodal_parts
     parts = _extract_multimodal_parts([
         {"type": "text", "text": "q"},
         {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},

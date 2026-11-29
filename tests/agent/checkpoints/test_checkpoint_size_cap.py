@@ -169,7 +169,7 @@ def test_restore_keeps_its_target_alive_while_taking_the_safety_snapshot(history
 def test_reclaim_gc_outlives_the_per_call_git_timeout(tmp_path):
     """A multi-GB loose store needs minutes to gc; at 3x the per-call timeout (90 s) it was killed
     every prune, so the store never shrank."""
-    from tools.checkpoint_pruning import Pruner
+    from agent.checkpoints.pruning import Pruner
 
     timeouts = {}
 
@@ -184,7 +184,7 @@ def test_reclaim_gc_outlives_the_per_call_git_timeout(tmp_path):
 def test_a_failed_gc_leaves_the_store_recognisable(tmp_path):
     """gc deletes the emptied refs/ tree before it can be killed; without refs/ git no longer
     treats the store as a repository and every later checkpoint fails."""
-    from tools.checkpoint_pruning import Pruner, PruneError
+    from agent.checkpoints.pruning import Pruner, PruneError
 
     def run_git(args, store, cwd, timeout=30, **kwargs):
         return (False, "", "timed out") if args[0] == "gc" else (True, "", "")
