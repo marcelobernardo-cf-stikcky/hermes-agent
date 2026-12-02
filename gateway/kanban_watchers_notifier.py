@@ -66,6 +66,20 @@ TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "st
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
 
 
+def _delegated_review_loop(ev, task) -> bool:
+    """Implementer<->reviewer round trip where the reviewer is not the task's creator.
+
+    Compared against ``created_by`` (the origin), not ``implementer``: a self-review
+    (reviewer == implementer != creator) is still delegated, and a review handed back
+    to the creator is a decision for the origin. Unknown creator or no reviewer
+    (human handoff) keeps waking."""
+    if ev.kind not in ("review_requested", "changes_requested"):
+        return False
+    reviewer = (ev.payload or {}).get("reviewer")
+    creator = getattr(task, "created_by", None)
+    return bool(reviewer and creator and reviewer != creator)
+
+
 def diagnostic_event(ev) -> bool:
     """Infrastructure attention is distinct from an explicit owner decision."""
     if ev.kind in {"crashed", "timed_out", "gave_up"}:
@@ -353,6 +367,10 @@ class _Collector:
         if not events:
             return None
         task = self.kb.get_task(conn, sub["task_id"])
+        # Claimed (cursor already past them) but never delivered: covers ping and wake alike.
+        events = [ev for ev in events if not _delegated_review_loop(ev, task)]
+        if not events:
+            return None
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
         return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}

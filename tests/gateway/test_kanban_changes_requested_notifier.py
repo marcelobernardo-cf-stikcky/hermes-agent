@@ -183,3 +183,37 @@ def test_changes_requested_reason_is_redacted_path_safe_and_truncated(tmp_path, 
     assert "abcdefghijklmnopqrstuvwxyz" not in text
     assert "[local path]" in text
     assert "… — reviewer @claude-qa" in text
+
+
+def test_delegated_review_loop_stays_silent_until_terminal(tmp_path, monkeypatch):
+    """rigger<->sadist rounds on a card created by default never reach default's chat."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "delegated.db"))
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        task_id = kb.create_task(conn, title="delegated review", assignee="rigger", created_by="default",
+                                 session_id="agent:main:telegram:thread:chat-1:topic-7")
+        kbn.add_notify_sub(conn, task_id=task_id, platform="telegram", chat_id="chat-1", thread_id="topic-7",
+                           chat_type="thread", delivery_mode="notify+wake",
+                           delivery_metadata={"thread_id": "topic-7", "chat_type": "thread"})
+        for _ in range(3):
+            kb._append_event(conn, task_id, kind="review_requested",
+                             payload={"summary": "r", "implementer": "rigger", "reviewer": "sadist"})
+            kb._append_event(conn, task_id, kind="changes_requested",
+                             payload={"reason": "x", "implementer": "rigger", "reviewer": "sadist", "status": "ready"})
+    finally:
+        conn.close()
+    adapter = RecordingAdapter()
+
+    asyncio.run(_run_one_tick(monkeypatch, _runner(adapter)))
+    assert adapter.sent == [] and adapter.handled == []
+    assert _unseen(task_id) == []  # cursor advanced past the skipped loop events
+
+    conn = kbc.connect()
+    try:
+        kb._append_event(conn, task_id, kind="completed", payload={"summary": "approved by sadist"})
+    finally:
+        conn.close()
+    asyncio.run(_run_one_tick(monkeypatch, _runner(adapter)))
+    assert len(adapter.sent) == 1 and "approved by sadist" in adapter.sent[0]["text"]
+    assert len(adapter.handled) == 1
