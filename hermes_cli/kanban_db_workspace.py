@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -423,6 +424,25 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
         pass  # best-effort — never block completion
 
 
+def _is_junction(p: Path) -> bool:
+    """Directory junction (Windows reparse point); py3.11 has no os.path.isjunction."""
+    try:
+        attrs = getattr(os.lstat(p), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & 0x400) and p.is_dir()  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _worktree_merged_locally(wp: Path, repo_root: Path) -> bool:
+    """True when the worktree's HEAD is already in the main checkout's HEAD:
+    local-only repos (no remote) count every commit as unpushed, so without this
+    a merged card's worktree was never removed (7 GB each)."""
+    head = _git(wp, "rev-parse", "HEAD", timeout=30)
+    if head.returncode != 0:
+        return False
+    return _git(repo_root, "merge-base", "--is-ancestor", head.stdout.strip(), "HEAD", timeout=30).returncode == 0
+
+
 def _cleanup_worktree_workspace(
     task_id: str, path: str, branch_name: Optional[str] = None
 ) -> None:
@@ -446,12 +466,22 @@ def _cleanup_worktree_workspace(
         repo_root = common.parent
         if _path_key(wp.resolve(strict=False)) == _path_key(repo_root.resolve(strict=False)):
             return  # never remove the main checkout
-        if _worktree_is_dirty(str(wp), str(repo_root)) or _worktree_has_unpushed_commits(str(wp)):
+        if _worktree_is_dirty(str(wp), str(repo_root)) or (
+            _worktree_has_unpushed_commits(str(wp)) and not _worktree_merged_locally(wp, repo_root)
+        ):
             _kb._log.info(
                 "Preserving worktree for task %s: dirty or unpushed work at %s",
                 task_id, wp,
             )
             return
+        # Links (node_modules junctions) are unlinked first: git's removal would
+        # follow them and empty the shared target.
+        for child in wp.iterdir():
+            if child.is_symlink() or _is_junction(child):
+                try:
+                    os.unlink(child) if child.is_symlink() else os.rmdir(child)
+                except OSError:
+                    return  # cannot drop the link safely -> preserve
         # Windows cannot delete a directory while this process has its current
         # directory inside it. Completed workers normally run from their own
         # linked worktree, so move this process back to the main checkout
@@ -712,11 +742,28 @@ def _merged_base(repo_root: Path, base_refs: tuple[str, ...]) -> Optional[str]:
     return base
 
 
+def _task_sparse(task: Task, repo_root: Optional[Path] = None) -> tuple[str, ...]:
+    """Sparse-checkout dirs for a task worktree: a ``SPARSE=dir1 dir2`` line in the
+    task body, else the repo's ``git config hermes.worktreeSparse``; empty = full
+    checkout. Why: a full checkout of a 7 GB asset repo per parallel card filled
+    the disk (7 worktrees ~ 48 GB)."""
+    m = re.search(r"^SPARSE=(.+)$", task.body or "", re.MULTILINE)
+    if m:
+        return tuple(m.group(1).split())
+    if repo_root is not None:
+        cfg = _git(repo_root, "config", "--get", "hermes.worktreeSparse", timeout=10)
+        if cfg.returncode == 0:
+            return tuple(cfg.stdout.split())
+    return ()
+
+
 def _ensure_git_worktree(
     repo_root: Path, target: Path, branch_name: str, base_refs: tuple[str, ...] = (),
+    sparse: tuple[str, ...] = (),
 ) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``. A new
-    branch starts from ``base_refs`` merged (the parents' branches), else HEAD."""
+    branch starts from ``base_refs`` merged (the parents' branches), else HEAD.
+    With ``sparse`` dirs the checkout is cone-sparse (root files + those dirs)."""
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
@@ -726,20 +773,28 @@ def _ensure_git_worktree(
         args = ["worktree", "add", str(target), branch_name]
     else:
         args = ["worktree", "add", "-b", branch_name, str(target), _merged_base(repo_root, base_refs) or "HEAD"]
+    if sparse:
+        args.insert(2, "--no-checkout")
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:
         stderr = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(
             f"git worktree add failed for {target} on branch {branch_name}: {stderr}"
         )
+    if sparse:
+        for step in (("sparse-checkout", "set", "--cone", *sparse), ("checkout",)):
+            r = _git(target, *step, timeout=600)
+            if r.returncode != 0:
+                raise RuntimeError(f"sparse worktree {target}: git {step[0]} failed: {(r.stderr or r.stdout).strip()}")
 
 
 def _anchored_worktree(
     repo_root: Path, task_id: str, branch_name: str, base_refs: tuple[str, ...] = (),
+    sparse: tuple[str, ...] = (),
 ) -> tuple[Path, str]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
     target = repo_root / ".worktrees" / task_id
-    _ensure_git_worktree(repo_root, target, branch_name, base_refs)
+    _ensure_git_worktree(repo_root, target, branch_name, base_refs, sparse)
     return target, branch_name
 
 
@@ -774,7 +829,7 @@ def _resolve_worktree_workspace(
                 f"task {task.id} has workspace_kind=worktree but board "
                 f"{board_slug!r} default_workdir {board_default!r} is not inside a git repo"
             )
-        return _anchored_worktree(repo_root, task.id, branch_name, base_refs)
+        return _anchored_worktree(repo_root, task.id, branch_name, base_refs, _task_sparse(task, repo_root))
 
     requested = Path(task.workspace_path).expanduser()
     if not requested.is_absolute():
@@ -797,7 +852,7 @@ def _resolve_worktree_workspace(
         if fallback_root is not None:
             fallback = fallback_root / ".worktrees" / task.id
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
-                _ensure_git_worktree(fallback_root, fallback, branch_name, base_refs)
+                _ensure_git_worktree(fallback_root, fallback, branch_name, base_refs, _task_sparse(task, fallback_root))
                 return fallback.resolve(strict=False), branch_name
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
@@ -805,7 +860,7 @@ def _resolve_worktree_workspace(
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):
-        return _anchored_worktree(repo_root, task.id, branch_name, base_refs)
+        return _anchored_worktree(repo_root, task.id, branch_name, base_refs, _task_sparse(task, repo_root))
 
     repo_root = _repo_root_for_worktree_target(requested.parent)
     if repo_root is None:
@@ -813,7 +868,7 @@ def _resolve_worktree_workspace(
             f"task {task.id} worktree path {task.workspace_path!r} is not inside a git repo "
             "and does not point at a git repo root"
         )
-    _ensure_git_worktree(repo_root, requested, branch_name, base_refs)
+    _ensure_git_worktree(repo_root, requested, branch_name, base_refs, _task_sparse(task, repo_root))
     return requested, branch_name
 
 
