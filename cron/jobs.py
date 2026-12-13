@@ -1370,8 +1370,16 @@ def _parse_jobs_file(jobs_file: Path) -> tuple[Any, bool]:
     """Tolerant jobs.json parse -> ``(data, used_strict_fallback)``: utf-8-sig absorbs a BOM, strict
     failure retries with ``strict=False``. IO/fallback errors propagate (caller decides repair vs
     bail)."""
-    with open(jobs_file, "r", encoding="utf-8-sig") as f:
-        raw = f.read()
+    # Windows: a concurrent os.replace() by a writer briefly denies the open (Errno 13); retry.
+    for attempt in range(5):
+        try:
+            with open(jobs_file, "r", encoding="utf-8-sig") as f:
+                raw = f.read()
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1 * (attempt + 1))
     try:
         return json.loads(raw), False
     except json.JSONDecodeError:
