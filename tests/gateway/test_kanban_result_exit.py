@@ -53,6 +53,22 @@ def test_managed_result_persists_exact_worker_exit(tmp_path, monkeypatch, result
     assert session_kanban.worker_exit_code(path, context | {"claim_lock": "foreign"}) == 1
 
 
+@pytest.mark.parametrize("profile_budget, cap, expected", [
+    (7200, 1800, 1500),   # card ceiling below the profile budget: wrap up before the kill
+    (7200, None, 7200),   # no card ceiling: profile budget stands
+    (1500, 7800, 1500),   # profile budget already below the ceiling: untouched
+    (None, 1800, 1500),   # no profile budget: the card ceiling still gets a wrap-up
+])
+def test_run_budget_ends_before_card_ceiling(tmp_path, monkeypatch, profile_budget, cap, expected):
+    _, context = _bound_claim(tmp_path, monkeypatch)
+    seen = {}
+    monkeypatch.setattr(session_kanban, "_run_task_turns",
+                        lambda agent, *_a: seen.setdefault("budget", agent.run_budget_seconds) and {"completed": True})
+    agent = SimpleNamespace(run_budget_seconds=profile_budget)
+    session_kanban._run_worker_turns(agent, {"policy": {"kanban_json": json.dumps(context | {"max_runtime_seconds": cap})}}, [])
+    assert seen["budget"] == expected
+
+
 def _credential_failures():
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE

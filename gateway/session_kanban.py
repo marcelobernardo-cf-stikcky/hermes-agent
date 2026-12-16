@@ -289,6 +289,11 @@ def _run_worker_turns(agent, frame, history):
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
     code, last_output = 1, ''
+    cap = context.get('max_runtime_seconds')
+    if cap:
+        # A card ceiling below the profile's run budget would kill the worker before the 80%
+        # wrap-up notice (timed_out, retry from zero): end the budget 5 min before the kill.
+        agent.run_budget_seconds = min(getattr(agent, 'run_budget_seconds', None) or cap, max(60, int(cap) - 300))
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
